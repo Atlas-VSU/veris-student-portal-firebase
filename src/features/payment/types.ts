@@ -12,8 +12,8 @@ export interface StudentData {
 export interface TermData {
   AY: string;
   semester: string;
-  /** Only the active term accepts new payments. Past terms are opened read-only
-   *  so a student can still look at what they paid and what was cleared. */
+  /** True when this is the currently active academic term. Used to guard
+   *  enrollment rules (retired students cannot pay active-term dues, only past terms). */
   isActive?: boolean;
 }
 
