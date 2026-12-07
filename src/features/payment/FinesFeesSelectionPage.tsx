@@ -211,13 +211,14 @@ export default function FinesFeesSelectionPage({
     }
   };
 
-  // A student the roster sync has retired is no longer enrolled, so their
-  // records are history to review rather than dues to settle. Similarly, when
-  // an organization temporarily disables online payments, students can still
+  // A student the roster sync has retired is not enrolled for the current active
+  // term, so active-term payments are blocked while past terms remain payable.
+  // When an organization temporarily disables online payments, students can still
   // inspect their records and print receipts without submitting new payments.
-  const isRetiredStudent = studentData.isArchived === true;
+  const isNotEnrolledCurrently = studentData.isArchived === true;
+  const isBlockedActiveTerm = isNotEnrolledCurrently && selectedTerm?.isActive === true;
   const isOrgPaymentsPaused = organizationData.isAcceptingPayments === false;
-  const isViewOnly = isRetiredStudent || isOrgPaymentsPaused;
+  const isViewOnly = isBlockedActiveTerm || isOrgPaymentsPaused;
 
   const hasSelection =
     !isViewOnly && (selectedFees.length > 0 || selectedFineItems.length > 0);
@@ -318,22 +319,21 @@ export default function FinesFeesSelectionPage({
           </CardContent>
         </Card>
 
-        {isRetiredStudent && (
+        {isBlockedActiveTerm && (
           <Card className="border-amber-300 bg-amber-50 shadow-soft">
             <CardContent className="px-4 sm:px-6 py-4">
               <p className="text-sm font-bold text-amber-800">
-                View only — you are no longer enrolled
+                View only — you are not enrolled for the current term
               </p>
               <p className="text-xs text-amber-700 font-medium mt-0.5">
-                These are your records and payment history for this term. They are shown
-                for reference and cannot be paid against. If you believe this is wrong,
-                contact your organization.
+                New payments cannot be submitted for the current active term. Please go back
+                and select a past term if you need to settle earlier dues.
               </p>
             </CardContent>
           </Card>
         )}
 
-        {!isRetiredStudent && isOrgPaymentsPaused && (
+        {!isBlockedActiveTerm && isOrgPaymentsPaused && (
           <Card className="border-amber-300 bg-amber-50 shadow-soft">
             <CardContent className="px-4 sm:px-6 py-4">
               <p className="text-sm font-bold text-amber-800">
@@ -342,6 +342,21 @@ export default function FinesFeesSelectionPage({
               <p className="text-xs text-amber-700 font-medium mt-0.5">
                 You can review your fee and fine records and view or download receipts for
                 approved payments below, but new online payment submissions are currently paused.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
+        {isNotEnrolledCurrently && !isBlockedActiveTerm && !isOrgPaymentsPaused && (
+          <Card className="border-primary/25 bg-primary/5 shadow-soft">
+            <CardContent className="px-4 sm:px-6 py-4">
+              <p className="text-sm font-bold text-primary">
+                Settling past term dues
+              </p>
+              <p className="text-xs text-muted-foreground font-medium mt-0.5">
+                You are not enrolled for the current term, but you can still select and pay
+                remaining fees and fines from this past term or download receipts for approved
+                payments below.
               </p>
             </CardContent>
           </Card>
