@@ -122,7 +122,7 @@ export default function PaymentPage() {
     setCurrentStep("term");
   };
 
-  const handleTermSelected = async (term: { AY: string; semester: string }) => {
+  const handleTermSelected = async (term: TermData) => {
     setSelectedTerm(term);
     setSelectedOrgId(null);
     setSelectedPaymentItems(null);

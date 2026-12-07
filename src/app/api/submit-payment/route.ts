@@ -107,21 +107,10 @@ export async function POST(request: NextRequest) {
       userSnapshot.docs.find((doc) => doc.data().isDeleted !== true) ??
       userSnapshot.docs[0];
 
-    // The real enforcement of the read-only rule. The term step and the
-    // selection step both hide payment for a retired student, but neither is a
-    // guarantee — a replayed or hand-built request must not create a payment
-    // against someone who is no longer enrolled.
-    if (userDoc.data().isDeleted === true) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            "This student is no longer enrolled. Past records can be viewed, but no new payment can be submitted against them.",
-        },
-        { status: 403 }
-      );
-    }
-
+    // Retired students (isDeleted === true) are not enrolled for the current
+    // active term, so they may settle dues from PAST terms only. Active-term
+    // dues are rejected below against the authoritative Firestore records.
+    const isRetiredStudent = userDoc.data().isDeleted === true;
     const userId = userDoc.id;
 
     // The client filters methods for display, but a saved draft or a direct
@@ -163,9 +152,45 @@ export async function POST(request: NextRequest) {
       : {};
 
     const feeIds = payload.dues.filter(d => d.paymentType === "fees").map(d => d.refId);
-    const fineItemIds = payload.dues.filter(d => d.paymentType === "fines").map(d => d.refId);
+    const fineDues = payload.dues.filter(d => d.paymentType === "fines");
+    const fineItemIds = fineDues.map(d => d.refId);
 
-    const blockedIds = await checkForBlockedDues(feeIds, fineItemIds);
+    if (fineDues.some(d => !d.parentFineId.trim())) {
+      return NextResponse.json(
+        { success: false, error: "Parent fine reference is required for fine payments." },
+        { status: 400 }
+      );
+    }
+
+    const uniqueParentFineIds = Array.from(new Set(fineDues.map(d => d.parentFineId)));
+    const termKey = (ay: unknown, sem: unknown) =>
+      `${String(ay ?? "").trim()}::${String(sem ?? "").trim()}`;
+
+    const [blockedIds, activeTermsSnap, feeDocs, fineDocs, fineItemDocs] = await Promise.all([
+      checkForBlockedDues(feeIds, fineItemIds),
+      isRetiredStudent
+        ? adminDb.collection("terms").where("isActive", "==", true).get()
+        : Promise.resolve(null),
+      feeIds.length > 0
+        ? Promise.all(feeIds.map(id => adminDb.collection("fees").doc(id).get()))
+        : Promise.resolve([]),
+      uniqueParentFineIds.length > 0
+        ? Promise.all(uniqueParentFineIds.map(id => adminDb.collection("fines").doc(id).get()))
+        : Promise.resolve([]),
+      fineDues.length > 0
+        ? Promise.all(
+            fineDues.map(d =>
+              adminDb
+                .collection("fines")
+                .doc(d.parentFineId)
+                .collection("fineItems")
+                .doc(d.refId)
+                .get()
+            )
+          )
+        : Promise.resolve([]),
+    ]);
+
     if (blockedIds.fees.length > 0 || blockedIds.fines.length > 0) {
       return NextResponse.json(
         {
@@ -177,16 +202,171 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const activeTermKeys = new Set(
+      (activeTermsSnap?.docs ?? []).map((doc) => {
+        const data = doc.data();
+        return termKey(data.AY, data.semester);
+      })
+    );
+
     const feeDocsById = new Map<string, FirebaseFirestore.DocumentData>();
-    if (feeIds.length > 0) {
-      const feeDocs = await Promise.all(
-        feeIds.map(id => adminDb.collection("fees").doc(id).get())
-      );
-      for (const feeDoc of feeDocs) {
-        if (feeDoc.exists) {
-          feeDocsById.set(feeDoc.id, feeDoc.data()!);
-        }
+    for (const feeDoc of feeDocs) {
+      if (feeDoc.exists) {
+        feeDocsById.set(feeDoc.id, feeDoc.data()!);
       }
+    }
+
+    const fineDocsById = new Map<string, FirebaseFirestore.DocumentData>();
+    for (const fineDoc of fineDocs) {
+      if (fineDoc.exists) {
+        fineDocsById.set(fineDoc.id, fineDoc.data()!);
+      }
+    }
+
+    const fineItemDocsByKey = new Map<string, FirebaseFirestore.DocumentData>();
+    fineDues.forEach((due, idx) => {
+      const snap = fineItemDocs[idx];
+      if (snap?.exists) {
+        fineItemDocsByKey.set(`${due.parentFineId}/${due.refId}`, snap.data()!);
+      }
+    });
+
+    type ResolvedDue = (typeof payload.dues)[number] & {
+      academicYear: string;
+      semester: string;
+      ownerUserId: string;
+    };
+
+    const resolvedDues: ResolvedDue[] = [];
+    const blockedFineItemIds: string[] = [];
+
+    for (const due of payload.dues) {
+      if (due.paymentType === "fees") {
+        const feeData = feeDocsById.get(due.refId);
+        if (!feeData || feeData.isArchived === true) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: "One or more selected fees are archived or no longer available for payment.",
+            },
+            { status: 409 }
+          );
+        }
+        if (
+          (feeData.studentId && feeData.studentId !== payload.studentId) ||
+          (feeData.orgId && feeData.orgId !== payload.orgId)
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: "One or more selected fees do not belong to this student or organization.",
+            },
+            { status: 403 }
+          );
+        }
+
+        const recordAY = String(feeData.academicYear ?? due.academicYear).trim();
+        const recordSemester = String(feeData.semester ?? due.semester).trim();
+        if (
+          isRetiredStudent &&
+          (activeTermKeys.has(termKey(recordAY, recordSemester)) ||
+            activeTermKeys.has(termKey(due.academicYear, due.semester)))
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                "You are not enrolled for the current term. Payments can only be submitted for dues from past terms.",
+            },
+            { status: 403 }
+          );
+        }
+
+        resolvedDues.push({
+          ...due,
+          academicYear: recordAY,
+          semester: recordSemester,
+          ownerUserId: typeof feeData.userId === "string" && feeData.userId ? feeData.userId : userId,
+        });
+      } else {
+        const fineData = fineDocsById.get(due.parentFineId);
+        const fineItemData = fineItemDocsByKey.get(`${due.parentFineId}/${due.refId}`);
+        if (
+          !fineData ||
+          fineData.isArchived === true ||
+          fineData.metadata?.isArchived === true ||
+          !fineItemData ||
+          fineItemData.isArchived === true ||
+          fineItemData.metadata?.isArchived === true
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: "One or more selected fine items are archived or no longer available for payment.",
+            },
+            { status: 409 }
+          );
+        }
+        if (
+          (fineData.studentId && fineData.studentId !== payload.studentId) ||
+          (fineData.orgId && fineData.orgId !== payload.orgId)
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: "One or more selected fines do not belong to this student or organization.",
+            },
+            { status: 403 }
+          );
+        }
+        if (
+          fineItemData.isPaid === true ||
+          fineItemData.isWaived === true ||
+          fineItemData.isPending === true
+        ) {
+          blockedFineItemIds.push(due.refId);
+          continue;
+        }
+
+        const recordAY = String(
+          fineItemData.academicYear ?? fineData.academicYear ?? due.academicYear
+        ).trim();
+        const recordSemester = String(
+          fineItemData.semester ?? fineData.semester ?? due.semester
+        ).trim();
+        if (
+          isRetiredStudent &&
+          (activeTermKeys.has(termKey(recordAY, recordSemester)) ||
+            activeTermKeys.has(termKey(due.academicYear, due.semester)))
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                "You are not enrolled for the current term. Payments can only be submitted for dues from past terms.",
+            },
+            { status: 403 }
+          );
+        }
+
+        resolvedDues.push({
+          ...due,
+          academicYear: recordAY,
+          semester: recordSemester,
+          ownerUserId: typeof fineData.userId === "string" && fineData.userId ? fineData.userId : userId,
+        });
+      }
+    }
+
+    if (blockedFineItemIds.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Some selected dues already have a pending or verified payment submission.",
+          blocked: { fees: [], fines: blockedFineItemIds },
+        },
+        { status: 409 }
+      );
     }
 
     const batch = adminDb.batch();
@@ -199,7 +379,7 @@ export async function POST(request: NextRequest) {
     // `status: "pending"` only reached whichever term happened to come last.
     const clearanceIds = new Set<string>();
 
-    for (const due of payload.dues) {
+    for (const due of resolvedDues) {
       const parentId = due.paymentType === "fines" ? due.parentFineId : due.refId;
 
       const historyRef = adminDb
@@ -235,7 +415,7 @@ export async function POST(request: NextRequest) {
       }, { merge: true });
 
       const termSuffix = `:${due.academicYear}-${due.semester}`.replace(/\s/g, '_');
-      const clearanceId = `${userId}${payload.orgId}${termSuffix}`;
+      const clearanceId = `${due.ownerUserId}${payload.orgId}${termSuffix}`;
       clearanceIds.add(clearanceId);
 
       batch.set(adminDb.collection("clearanceStatus").doc(clearanceId), {
@@ -277,11 +457,13 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const proofUserId = resolvedDues[0]?.ownerUserId ?? userId;
+
     batch.set(proofRef, {
       orgId:           payload.orgId,
-      academicYear:    payload.dues[0]?.academicYear ?? "2025-2026",
-      semester:        payload.dues[0]?.semester ?? "2nd",
-      userId,
+      academicYear:    resolvedDues[0]?.academicYear ?? payload.dues[0]?.academicYear ?? "2025-2026",
+      semester:        resolvedDues[0]?.semester ?? payload.dues[0]?.semester ?? "2nd",
+      userId:          proofUserId,
       userName:        payload.userName,
       studentId:       payload.studentId,
       paymentType:     payload.type,
