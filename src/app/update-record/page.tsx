@@ -62,6 +62,8 @@ function UpdateRecordContent() {
       token={token!}
       studentId={data!.studentId}
       email={data!.email}
+      isEmailChange={data!.mode === "new_email"}
+      previousEmailMasked={data!.previousEmailMasked}
       initialValues={data!.student}
     />
   );
