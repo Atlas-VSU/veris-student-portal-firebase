@@ -1,12 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import Image from "next/image";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CheckCircle2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -18,9 +23,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { RecaptchaSection } from "@/features/self-register/components/RecaptchaSection";
+import { CORUpload, CORFile } from "@/features/self-register/components/CORUploadPlaceholder";
 import { useUpdateProgramOptions } from "./hooks/useUpdateProgramOptions";
+import { UpdateRecordStatusCard } from "./components/UpdateRecordStatusCard";
+import { EmailChangeNoticeBanner } from "./components/EmailChangeNoticeBanner";
 import {
   updateRecordSchema,
   UpdateRecordFormData,
@@ -36,6 +45,8 @@ interface UpdateStudentRecordFormProps {
   token: string;
   studentId: string;
   email: string;
+  isEmailChange?: boolean;
+  previousEmailMasked?: string | null;
   initialValues: {
     firstName: string;
     lastName: string;
@@ -48,17 +59,38 @@ export function UpdateStudentRecordForm({
   token,
   studentId,
   email,
+  isEmailChange = false,
+  previousEmailMasked = null,
   initialValues,
 }: UpdateStudentRecordFormProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [pendingReview, setPendingReview] = useState(true);
   const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
   const [agreed, setAgreed] = useState(false);
+  const [corFile, setCorFile] = useState<CORFile | null>(null);
+
+  // Revoke any object URL created for an image COR preview when replaced or unmounted
+  useEffect(() => {
+    const previewUrl = corFile?.previewUrl;
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [corFile?.previewUrl]);
 
   const recaptchaConfigured = Boolean(process.env.NEXT_PUBLIC_RECAPTCHA_V2_SITE_KEY);
   const recaptchaVerified = recaptchaConfigured ? Boolean(recaptchaToken) : true;
+  const corSatisfied = Boolean(corFile?.file);
 
   const { programOptions, isLoadingPrograms, programLoadError } = useUpdateProgramOptions();
+
+  const parsedInitialYearLevel = Number.parseInt(String(initialValues.yearLevel ?? ""), 10);
+  const safeInitialYearLevel =
+    Number.isInteger(parsedInitialYearLevel) &&
+    parsedInitialYearLevel >= 1 &&
+    parsedInitialYearLevel <= 6
+      ? parsedInitialYearLevel
+      : 1;
 
   const form = useForm<UpdateRecordFormData>({
     resolver: zodResolver(updateRecordSchema),
@@ -66,11 +98,15 @@ export function UpdateStudentRecordForm({
       firstName: initialValues.firstName,
       lastName: initialValues.lastName,
       programId: initialValues.programId,
-      yearLevel: initialValues.yearLevel ?? 1,
+      yearLevel: safeInitialYearLevel,
     },
   });
 
   const onSubmit = async (data: UpdateRecordFormData) => {
+    if (!corFile?.file) {
+      toast.error("Please upload your Certificate of Registration (COR) before submitting.");
+      return;
+    }
     if (recaptchaConfigured && !recaptchaToken) {
       toast.error("Please complete the reCAPTCHA verification.");
       return;
@@ -83,28 +119,25 @@ export function UpdateStudentRecordForm({
     try {
       setIsSubmitting(true);
 
-      const res = await fetch("/api/update-student", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token,
-          firstName: data.firstName,
-          lastName: data.lastName,
-          programId: data.programId,
-          yearLevel: data.yearLevel,
-          recaptchaToken: recaptchaToken ?? "",
-        }),
-      });
+      const formData = new FormData();
+      formData.append("token", token);
+      formData.append("firstName", data.firstName);
+      formData.append("lastName", data.lastName);
+      formData.append("programId", data.programId);
+      formData.append("yearLevel", String(data.yearLevel));
+      formData.append("recaptchaToken", recaptchaToken ?? "");
+      formData.append("corFile", corFile.file);
 
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Update failed.");
-      }
+      const res = await fetch("/api/update-student", { method: "POST", body: formData });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || "Update failed.");
 
+      const isPending = result.pendingReview !== false;
+      setPendingReview(isPending);
       setSubmitted(true);
-      toast.success("Your record has been updated successfully!");
-    } catch (e: any) {
-      toast.error(e.message || "Update failed.");
+      toast.success("Your update request has been submitted for officer review!");
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Update failed.");
     } finally {
       setIsSubmitting(false);
     }
@@ -112,20 +145,11 @@ export function UpdateStudentRecordForm({
 
   if (submitted) {
     return (
-      <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
-        <Card className="w-full max-w-md bg-card border border-border/50 p-0 shadow-float">
-          <CardContent className="px-6 py-10 flex flex-col items-center text-center gap-4">
-            <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center">
-              <CheckCircle2 className="w-9 h-9 text-primary" />
-            </div>
-            <h2 className="text-2xl font-bold font-serif text-primary">Record Updated!</h2>
-            <p className="text-sm text-muted-foreground max-w-xs">
-              Your student record has been successfully updated. If you have any
-              questions, please contact your organization officer.
-            </p>
-          </CardContent>
-        </Card>
-      </div>
+      <UpdateRecordStatusCard
+        pendingReview={pendingReview}
+        isEmailChange={isEmailChange}
+        email={email}
+      />
     );
   }
 
@@ -146,44 +170,46 @@ export function UpdateStudentRecordForm({
           </svg>
         </div>
         <h1 className="text-3xl font-extrabold font-serif text-foreground">
-          Update Student Record
+          {isEmailChange ? "Request Record & Email Update" : "Request Student Record Update"}
         </h1>
         <p className="max-w-md text-sm text-muted-foreground">
-          Review and update your information below. Your student ID and email
-          cannot be changed here.
+          {isEmailChange
+            ? "Review your information and upload your COR below so an officer can verify and approve your email and record update."
+            : "Review your information and upload your COR below so an officer can verify and approve your student record update."}
         </p>
       </div>
 
       <Card className="w-full max-w-2xl bg-card border border-border/50 p-0 shadow-soft">
         <CardContent className="px-6 py-8">
+          {isEmailChange && (
+            <EmailChangeNoticeBanner email={email} previousEmailMasked={previousEmailMasked} />
+          )}
+
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 mb-6">
             <div className="space-y-2">
-              <Label className="text-foreground font-bold text-sm">
-                Student ID
-              </Label>
-              <Input
-                value={studentId}
-                readOnly
-                className="opacity-70 cursor-not-allowed bg-muted"
-              />
+              <Label className="text-foreground font-bold text-sm">Student ID</Label>
+              <Input value={studentId} readOnly className="opacity-70 cursor-not-allowed bg-muted" />
             </div>
             <div className="space-y-2">
-              <Label className="text-foreground font-bold text-sm">
-                Email
-              </Label>
-              <Input
-                value={email}
-                readOnly
-                className="opacity-70 cursor-not-allowed bg-muted"
-              />
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-foreground font-bold text-sm">
+                  {isEmailChange ? "New Email" : "Email"}
+                </Label>
+                {isEmailChange && (
+                  <Badge
+                    variant="secondary"
+                    className="bg-emerald-100 text-emerald-800 text-[10px] px-1.5 py-0"
+                  >
+                    Verified
+                  </Badge>
+                )}
+              </div>
+              <Input value={email} readOnly className="opacity-70 cursor-not-allowed bg-muted" />
             </div>
           </div>
 
           <Form {...form}>
-            <form
-              onSubmit={form.handleSubmit(onSubmit)}
-              className="space-y-6"
-            >
+            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                 <FormField
                   control={form.control}
@@ -206,9 +232,7 @@ export function UpdateStudentRecordForm({
                   name="lastName"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-foreground font-bold text-sm">
-                        Last Name
-                      </FormLabel>
+                      <FormLabel className="text-foreground font-bold text-sm">Last Name</FormLabel>
                       <FormControl>
                         <Input {...field} className={lightInputClass} />
                       </FormControl>
@@ -222,9 +246,7 @@ export function UpdateStudentRecordForm({
                   name="programId"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-foreground font-bold text-sm">
-                        Program
-                      </FormLabel>
+                      <FormLabel className="text-foreground font-bold text-sm">Program</FormLabel>
                       <Select
                         onValueChange={field.onChange}
                         value={field.value}
@@ -234,9 +256,7 @@ export function UpdateStudentRecordForm({
                           <SelectTrigger className={lightSelectTriggerClass}>
                             <SelectValue
                               placeholder={
-                                isLoadingPrograms
-                                  ? "Loading programs…"
-                                  : "Select a program"
+                                isLoadingPrograms ? "Loading programs…" : "Select a program"
                               }
                             />
                           </SelectTrigger>
@@ -296,6 +316,14 @@ export function UpdateStudentRecordForm({
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <CORUpload value={corFile} onChange={setCorFile} />
+                <p className="text-xs text-muted-foreground">
+                  Required for all student record update requests. Make sure your Student ID, full
+                  name, and current program are clearly visible.
+                </p>
+              </div>
+
               <RecaptchaSection
                 onVerify={setRecaptchaToken}
                 onExpire={() => setRecaptchaToken(null)}
@@ -306,27 +334,25 @@ export function UpdateStudentRecordForm({
                   <Checkbox
                     id="update-consent"
                     checked={agreed}
-                    onCheckedChange={(checked) =>
-                      setAgreed(checked === true)
-                    }
+                    onCheckedChange={(checked) => setAgreed(checked === true)}
                     className="mt-0.5 rounded-md border-border bg-white data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground focus-visible:ring-primary/30"
                   />
                   <Label
                     htmlFor="update-consent"
                     className="text-xs text-muted-foreground leading-relaxed cursor-pointer"
                   >
-                    I confirm that the information provided is accurate and
-                    consent to the update of my student record.
+                    I confirm that the information and COR provided are accurate and belong to me,
+                    and I consent to officer review of my student record update.
                   </Label>
                 </div>
               </div>
 
               <Button
                 type="submit"
-                disabled={isSubmitting || !agreed || !recaptchaVerified}
+                disabled={isSubmitting || !agreed || !recaptchaVerified || !corSatisfied}
                 className="w-full"
               >
-                {isSubmitting ? "Saving…" : "Save Changes"}
+                {isSubmitting ? "Submitting Request…" : "Submit Update Request"}
               </Button>
             </form>
           </Form>

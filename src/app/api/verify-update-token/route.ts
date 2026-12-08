@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { maskEmail } from "@/lib/email";
 
 export async function GET(request: NextRequest) {
   try {
@@ -54,20 +55,36 @@ export async function GET(request: NextRequest) {
     }
 
     const userData = userDoc.data()!;
+    const mode: "registered" | "new_email" =
+      tokenData.mode === "new_email" ? "new_email" : "registered";
+    const requiresApproval = true;
+    const previousEmail =
+      typeof tokenData.previousEmail === "string" && tokenData.previousEmail.trim()
+        ? tokenData.previousEmail.trim()
+        : null;
+
+    const rawYearLevel = Number.parseInt(String(userData.yearLevel ?? ""), 10);
+    const normalizedYearLevel =
+      Number.isInteger(rawYearLevel) && rawYearLevel >= 1 && rawYearLevel <= 6
+        ? rawYearLevel
+        : 1;
 
     return NextResponse.json({
       success: true,
       studentId: tokenData.studentId,
       email: tokenData.email,
       userId: tokenData.userId,
+      mode,
+      requiresApproval,
+      previousEmailMasked: previousEmail ? maskEmail(previousEmail) : null,
       student: {
         firstName: userData.firstName ?? "",
         lastName: userData.lastName ?? "",
         programId: userData.programId ?? "",
-        yearLevel: userData.yearLevel ?? 1,
+        yearLevel: normalizedYearLevel,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("[GET /api/verify-update-token]", error);
     return NextResponse.json(
       { success: false, error: "Failed to verify update token." },
