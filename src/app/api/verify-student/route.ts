@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/firebase/firebase-admin.config";
 import { Program } from "@/types/program";
 import { maskEmail } from "@/lib/email";
+import { classifyStoredEmail } from "@/lib/email-validation";
 
 type VerifyStudentRequest = {
   studentId?: string;
@@ -117,6 +118,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const storedEmail = typeof userData.email === "string" ? userData.email.trim() : "";
+    const { hasValidEmail, emailIssue } = classifyStoredEmail(storedEmail);
+
     return NextResponse.json({
       success: true,
       student: {
@@ -125,7 +129,9 @@ export async function POST(request: NextRequest) {
         name: `${userData.firstName ?? ""} ${userData.lastName ?? ""}`.trim(),
         firstName: userData.firstName ?? "",
         lastName: userData.lastName ?? "",
-        maskedEmail: userData.email ? maskEmail(userData.email) : "",
+        maskedEmail: storedEmail ? maskEmail(storedEmail) : "",
+        hasValidEmail,
+        emailIssue,
         /** Retired by the roster sync — no longer enrolled, but historical
          *  terms remain payable. Drives the term-step messaging. */
         isArchived,
